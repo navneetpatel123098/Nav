@@ -314,7 +314,19 @@ const INDEX_HTML_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'),
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
-// Ensure DB is ready before any /api route runs
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    isVercel: IS_VERCEL,
+    dbConfigured: Boolean(DATABASE_URL) || !IS_VERCEL,
+    dbMode: DATABASE_URL ? 'postgres' : IS_VERCEL ? 'missing' : 'sqlite',
+    storageMode: USE_BLOB ? 'blob' : IS_VERCEL ? 'missing' : 'local',
+    maxFileSizeMb: USE_BLOB ? 4 : MAX_FILE_SIZE_MB,
+    time: new Date().toISOString(),
+  });
+});
+
+// Ensure DB is ready before any data-dependent /api route runs
 app.use('/api', async (_req, _res, next) => {
   try {
     await ensureInitialized();
@@ -368,16 +380,6 @@ app.get('/sitemap.xml', (req, res) => {
 });
 
 app.use(express.static(PUBLIC_DIR));
-
-app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    dbMode: getDbMode(),
-    storageMode: USE_BLOB ? 'blob' : 'local',
-    maxFileSizeMb: MAX_FILE_SIZE_MB,
-    time: new Date().toISOString(),
-  });
-});
 
 app.get('/api/events', async (req, res) => {
   if (IS_VERCEL) {

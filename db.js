@@ -60,6 +60,11 @@ export async function initDb({
       CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
     `);
   } else {
+    if (process.env.VERCEL) {
+      throw new Error(
+        'Database not configured on Vercel. Connect Neon/Supabase Postgres (DATABASE_URL) in Vercel Storage and Redeploy.'
+      );
+    }
     mode = 'sqlite';
     const { DatabaseSync } = await import('node:sqlite');
     fs.mkdirSync(dataDir, { recursive: true });
