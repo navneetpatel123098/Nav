@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
@@ -18,6 +19,7 @@ import {
   createItem,
   deleteItemById,
   getCategoryCounts,
+  getDbMode,
   getRawItemById,
   getSetting,
   initDb,
@@ -53,7 +55,16 @@ function loadEnvFile(envPath) {
 
 loadEnvFile(path.join(__dirname, '.env'));
 
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const PORT = Number(process.env.PORT) || 3000;
+const DATABASE_URL =
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL ||
+  process.env.POSTGRES_PRISMA_URL ||
+  '';
+const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN || '';
+const USE_BLOB = Boolean(BLOB_TOKEN);
+
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, 'data');
@@ -65,13 +76,25 @@ const MAX_FILE_SIZE_MB = Math.max(1, Number(process.env.MAX_FILE_SIZE_MB) || 500
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_TEXT_FIELD_BYTES = 100 * 1024 * 1024; // 100MB (~15M+ words)
 
-fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+if (!USE_BLOB && !IS_VERCEL) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
 
-initDb({
-  dataDir: DATA_DIR,
-  defaultAdminPassword: process.env.ADMIN_PASSWORD || '',
-  envSessionSecret: process.env.SESSION_SECRET || '',
-});
+let initPromise = null;
+function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = initDb({
+      dataDir: DATA_DIR,
+      databaseUrl: DATABASE_URL,
+      defaultAdminPassword: process.env.ADMIN_PASSWORD || '',
+      envSessionSecret: process.env.SESSION_SECRET || '',
+    }).catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
 
 const getSessionSecret = () => getSetting('session_secret');
 
@@ -83,21 +106,30 @@ const SAFE_INLINE_IMAGE_MIMES = new Set([
   'image/webp',
 ]);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-  filename: (_req, file, cb) => {
-    const extRaw = path.extname(file.originalname || '');
-    const safeExt = /^\.[a-zA-Z0-9]{1,12}$/.test(extRaw) ? extRaw.toLowerCase() : '';
-    cb(null, `${crypto.randomUUID()}${safeExt}`);
-  },
-});
+function isBlobUrl(value) {
+  return typeof value === 'string' && value.startsWith('https://');
+}
+
+const storage = USE_BLOB
+  ? multer.memoryStorage()
+  : multer.diskStorage({
+      destination: (_req, _file, cb) => {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+        cb(null, UPLOADS_DIR);
+      },
+      filename: (_req, file, cb) => {
+        const extRaw = path.extname(file.originalname || '');
+        const safeExt = /^\.[a-zA-Z0-9]{1,12}$/.test(extRaw) ? extRaw.toLowerCase() : '';
+        cb(null, `${crypto.randomUUID()}${safeExt}`);
+      },
+    });
 
 const upload = multer({
   storage,
   defParamCharset: 'utf8',
   defCharset: 'utf8',
   limits: {
-    fileSize: MAX_FILE_SIZE_BYTES,
+    fileSize: USE_BLOB ? 4 * 1024 * 1024 : MAX_FILE_SIZE_BYTES,
     fieldSize: MAX_TEXT_FIELD_BYTES,
   },
 });
@@ -109,11 +141,26 @@ function maybeMultipartUpload(req, res, next) {
   return next();
 }
 
-function removeFileQuietly(diskName) {
-  if (!diskName) return;
+function removeLocalFileQuietly(diskName) {
+  if (!diskName || isBlobUrl(diskName)) return;
   const resolved = path.resolve(UPLOADS_DIR, path.basename(diskName));
   if (!resolved.startsWith(path.resolve(UPLOADS_DIR))) return;
   fs.promises.unlink(resolved).catch(() => {});
+}
+
+async function removeStoredFileQuietly(diskName) {
+  if (!diskName) return;
+  if (isBlobUrl(diskName)) {
+    if (!BLOB_TOKEN) return;
+    try {
+      const { del } = await import('@vercel/blob');
+      await del(diskName, { token: BLOB_TOKEN });
+    } catch {
+      // ignore cleanup failures
+    }
+    return;
+  }
+  removeLocalFileQuietly(diskName);
 }
 
 function sanitizeFileName(name) {
@@ -165,11 +212,12 @@ function countWords(text) {
   return count;
 }
 
-// SSE connected clients for live board updates
+// SSE connected clients for live board updates (active on persistent servers)
 const sseClients = new Set();
 
-function broadcastItemCreated(rawRow) {
-  const counts = getCategoryCounts();
+async function broadcastItemCreated(rawRow) {
+  if (sseClients.size === 0) return;
+  const counts = await getCategoryCounts();
   for (const client of sseClients) {
     try {
       const payload = JSON.stringify({
@@ -183,8 +231,9 @@ function broadcastItemCreated(rawRow) {
   }
 }
 
-function broadcastItemDeleted(id) {
-  const counts = getCategoryCounts();
+async function broadcastItemDeleted(id) {
+  if (sseClients.size === 0) return;
+  const counts = await getCategoryCounts();
   const payload = JSON.stringify({ id, counts });
   for (const client of sseClients) {
     try {
@@ -265,6 +314,16 @@ const INDEX_HTML_TEMPLATE = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'),
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
+// Ensure DB is ready before any /api route runs
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/', (_req, res) => {
   const gscCode = (process.env.GOOGLE_SITE_VERIFICATION || '').trim();
   const metaTag = gscCode
@@ -311,11 +370,22 @@ app.get('/sitemap.xml', (req, res) => {
 app.use(express.static(PUBLIC_DIR));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, maxFileSizeMb: MAX_FILE_SIZE_MB, time: new Date().toISOString() });
+  res.json({
+    ok: true,
+    dbMode: getDbMode(),
+    storageMode: USE_BLOB ? 'blob' : 'local',
+    maxFileSizeMb: MAX_FILE_SIZE_MB,
+    time: new Date().toISOString(),
+  });
 });
 
-app.get('/api/events', (req, res) => {
-  const isAdmin = isAdminRequest(req, getSessionSecret());
+app.get('/api/events', async (req, res) => {
+  if (IS_VERCEL) {
+    // Serverless environments do not keep SSE connections alive indefinitely
+    return res.status(204).end();
+  }
+  const secret = await getSessionSecret();
+  const isAdmin = isAdminRequest(req, secret);
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -341,16 +411,40 @@ app.get('/api/events', (req, res) => {
   });
 });
 
-// Admin auth endpoints (Admin can delete anything; Admin CANNOT view Private items without item password)
-app.get('/api/admin/status', (req, res) => {
-  const isAdmin = isAdminRequest(req, getSessionSecret());
+// Client-side direct upload handler for Vercel Blob (bypasses 4.5 MB serverless body limit)
+app.post('/api/blob/upload', async (req, res) => {
+  if (!USE_BLOB) {
+    return res.status(400).json({ error: 'Blob storage is not configured.' });
+  }
+  try {
+    const { handleUpload } = await import('@vercel/blob/client');
+    const jsonResponse = await handleUpload({
+      body: req.body,
+      request: req,
+      token: BLOB_TOKEN,
+      onBeforeGenerateToken: async () => ({
+        addRandomSuffix: true,
+        maximumSizeInBytes: MAX_FILE_SIZE_BYTES,
+      }),
+      onUploadCompleted: async () => {},
+    });
+    return res.json(jsonResponse);
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || 'Blob upload authorization failed.' });
+  }
+});
+
+// Admin auth endpoints
+app.get('/api/admin/status', async (req, res) => {
+  const secret = await getSessionSecret();
+  const isAdmin = isAdminRequest(req, secret);
   res.json({
     isAdmin,
-    usingDefaultPassword: isAdmin ? getSetting('is_default_admin_password') === '1' : false,
+    usingDefaultPassword: isAdmin ? (await getSetting('is_default_admin_password')) === '1' : false,
   });
 });
 
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', async (req, res) => {
   const ip = `admin:${req.ip || 'unknown'}`;
   if (!checkRateLimit(ip)) {
     return res.status(429).json({
@@ -359,7 +453,7 @@ app.post('/api/admin/login', (req, res) => {
   }
 
   const password = String(req.body?.password || '');
-  const storedHash = getSetting('admin_password_hash');
+  const storedHash = await getSetting('admin_password_hash');
 
   if (!password || !verifyPassword(password, storedHash)) {
     recordFailure(ip);
@@ -367,11 +461,11 @@ app.post('/api/admin/login', (req, res) => {
   }
 
   clearFailures(ip);
-  setAdminCookie(req, res, getSessionSecret());
+  setAdminCookie(req, res, await getSessionSecret());
   return res.json({
     ok: true,
     isAdmin: true,
-    usingDefaultPassword: getSetting('is_default_admin_password') === '1',
+    usingDefaultPassword: (await getSetting('is_default_admin_password')) === '1',
   });
 });
 
@@ -380,14 +474,14 @@ app.post('/api/admin/logout', (req, res) => {
   res.json({ ok: true, isAdmin: false });
 });
 
-app.post('/api/admin/password', (req, res) => {
-  if (!isAdminRequest(req, getSessionSecret())) {
+app.post('/api/admin/password', async (req, res) => {
+  if (!isAdminRequest(req, await getSessionSecret())) {
     return res.status(403).json({ error: 'Admin login required.' });
   }
 
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
-  const storedHash = getSetting('admin_password_hash');
+  const storedHash = await getSetting('admin_password_hash');
 
   if (!verifyPassword(currentPassword, storedHash)) {
     return res.status(401).json({ error: 'Current admin password is incorrect.' });
@@ -396,36 +490,41 @@ app.post('/api/admin/password', (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 4 characters.' });
   }
 
-  setSetting('admin_password_hash', hashPassword(newPassword));
-  setSetting('is_default_admin_password', '0');
+  await setSetting('admin_password_hash', hashPassword(newPassword));
+  await setSetting('is_default_admin_password', '0');
   return res.json({ ok: true, usingDefaultPassword: false });
 });
 
 // List items
-app.get('/api/items', (req, res) => {
-  const isAdmin = isAdminRequest(req, getSessionSecret());
+app.get('/api/items', async (req, res) => {
+  const isAdmin = isAdminRequest(req, await getSessionSecret());
   const category = String(req.query.category || 'all').toLowerCase();
   const search = String(req.query.search || '');
 
-  const items = listItems({ category, search, isAdmin });
-  const counts = getCategoryCounts();
+  const [items, counts] = await Promise.all([
+    listItems({ category, search, isAdmin }),
+    getCategoryCounts(),
+  ]);
 
   res.json({
     items,
     counts,
     isAdmin,
-    maxFileSizeMb: MAX_FILE_SIZE_MB,
+    maxFileSizeMb: USE_BLOB ? 4 : MAX_FILE_SIZE_MB,
+    storageMode: USE_BLOB ? 'blob' : 'local',
+    liveEventsEnabled: !IS_VERCEL,
   });
 });
 
 // Unlock a Private item using its password (works for anyone with password; Admin cannot bypass)
-app.post('/api/items/:id/unlock', (req, res) => {
-  const row = getRawItemById(req.params.id);
+app.post('/api/items/:id/unlock', async (req, res) => {
+  const row = await getRawItemById(req.params.id);
   if (!row) {
     return res.status(404).json({ error: 'Item not found.' });
   }
 
-  const isAdmin = isAdminRequest(req, getSessionSecret());
+  const secret = await getSessionSecret();
+  const isAdmin = isAdminRequest(req, secret);
   if (row.category !== 'private') {
     return res.json({
       ok: true,
@@ -452,7 +551,7 @@ app.post('/api/items/:id/unlock', (req, res) => {
   }
 
   clearFailures(rateKey);
-  const unlockToken = createPrivateUnlockToken(row.id, getSessionSecret());
+  const unlockToken = createPrivateUnlockToken(row.id, secret);
 
   return res.json({
     ok: true,
@@ -461,10 +560,11 @@ app.post('/api/items/:id/unlock', (req, res) => {
   });
 });
 
-// Get single item (accepts unlock token for Private items)
-app.get('/api/items/:id', (req, res) => {
-  const isAdmin = isAdminRequest(req, getSessionSecret());
-  const row = getRawItemById(req.params.id);
+// Get single item
+app.get('/api/items/:id', async (req, res) => {
+  const secret = await getSessionSecret();
+  const isAdmin = isAdminRequest(req, secret);
+  const row = await getRawItemById(req.params.id);
 
   if (!row) {
     return res.status(404).json({ error: 'Item not found.' });
@@ -472,7 +572,7 @@ app.get('/api/items/:id', (req, res) => {
 
   if (row.category === 'private') {
     const token = String(req.query.token || req.headers['x-unlock-token'] || '');
-    const unlocked = verifyPrivateUnlockToken(token, row.id, getSessionSecret());
+    const unlocked = verifyPrivateUnlockToken(token, row.id, secret);
     if (!unlocked) {
       return res.status(403).json({
         error: 'This drop is Private. Enter its password to view.',
@@ -484,9 +584,10 @@ app.get('/api/items/:id', (req, res) => {
   return res.json({ item: serializeItem(row, { isAdmin, unlockedPrivate: false }) });
 });
 
-// Download or safely preview attached file
-app.get('/api/items/:id/download', (req, res) => {
-  const row = getRawItemById(req.params.id);
+// Download or safely preview attached file (supports both local disk & Vercel Blob proxy)
+app.get('/api/items/:id/download', async (req, res) => {
+  const secret = await getSessionSecret();
+  const row = await getRawItemById(req.params.id);
 
   if (!row) {
     return res.status(404).json({ error: 'Item not found.' });
@@ -494,7 +595,7 @@ app.get('/api/items/:id/download', (req, res) => {
 
   if (row.category === 'private') {
     const token = String(req.query.token || req.headers['x-unlock-token'] || '');
-    const unlocked = verifyPrivateUnlockToken(token, row.id, getSessionSecret());
+    const unlocked = verifyPrivateUnlockToken(token, row.id, secret);
     if (!unlocked) {
       return res.status(403).json({
         error: 'This file is Private. Unlock it with the password first.',
@@ -506,17 +607,31 @@ app.get('/api/items/:id/download', (req, res) => {
     return res.status(404).json({ error: 'No file attached to this item.' });
   }
 
-  const filePath = path.resolve(UPLOADS_DIR, path.basename(row.file_disk_name));
-  if (!filePath.startsWith(path.resolve(UPLOADS_DIR)) || !fs.existsSync(filePath)) {
-    return res.status(404).json({ error: 'File no longer exists on disk.' });
-  }
-
   const originalName = sanitizeFileName(row.file_original_name);
   const inlineRequested = req.query.inline === '1';
   const canServeInline = inlineRequested && SAFE_INLINE_IMAGE_MIMES.has(row.file_mime);
 
   res.setHeader('Content-Security-Policy', "default-src 'none'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  if (isBlobUrl(row.file_disk_name)) {
+    const upstream = await fetch(row.file_disk_name);
+    if (!upstream.ok || !upstream.body) {
+      return res.status(404).json({ error: 'File no longer exists in storage.' });
+    }
+    res.setHeader('Content-Type', row.file_mime || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `${canServeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(originalName)}`
+    );
+    Readable.fromWeb(upstream.body).pipe(res);
+    return;
+  }
+
+  const filePath = path.resolve(UPLOADS_DIR, path.basename(row.file_disk_name));
+  if (!filePath.startsWith(path.resolve(UPLOADS_DIR)) || !fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'File no longer exists on disk.' });
+  }
 
   if (canServeInline) {
     res.setHeader('Content-Type', row.file_mime);
@@ -528,11 +643,16 @@ app.get('/api/items/:id/download', (req, res) => {
 });
 
 // Create item (Link, Unlimited-word Text/SMS, and/or File)
-app.post('/api/items', maybeMultipartUpload, (req, res) => {
+app.post('/api/items', maybeMultipartUpload, async (req, res) => {
   const uploadedFile = req.file || null;
-  const cleanupUploadedOnError = () => {
+  let storedBlobUrl = '';
+
+  const cleanupUploadedOnError = async () => {
     if (uploadedFile?.filename) {
-      removeFileQuietly(uploadedFile.filename);
+      removeLocalFileQuietly(uploadedFile.filename);
+    }
+    if (storedBlobUrl) {
+      await removeStoredFileQuietly(storedBlobUrl);
     }
   };
 
@@ -544,24 +664,30 @@ app.post('/api/items', maybeMultipartUpload, (req, res) => {
     const content = typeof req.body?.content === 'string' ? req.body.content : '';
     const itemPassword = String(req.body?.password ?? req.body?.deletePassword ?? '');
 
+    // Optional metadata when client uploaded directly to Vercel Blob
+    const directBlobUrl = String(req.body?.blobUrl || '').trim();
+    const directFileName = String(req.body?.blobFileName || '').trim();
+    const directFileSize = Number(req.body?.blobFileSize) || 0;
+    const directFileMime = String(req.body?.blobFileMime || '').trim();
+
     if (!title) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({ error: 'Title is required so everyone knows what this drop is about.' });
     }
     if (title.length > 200) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({ error: 'Title must be 200 characters or fewer.' });
     }
     if (sender.length > 100) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({ error: 'Sender name must be 100 characters or fewer.' });
     }
     if (!['public', 'protected', 'private'].includes(category)) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({ error: 'Category must be public, protected, or private.' });
     }
     if ((category === 'protected' || category === 'private') && !itemPassword) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({
         error: `A password is required for ${category === 'private' ? 'Private' : 'Protected'} drops.`,
       });
@@ -572,18 +698,60 @@ app.post('/api/items', maybeMultipartUpload, (req, res) => {
       primaryLink = normalizeLink(rawLink);
     }
 
+    let fileDiskName = '';
+    let fileOriginalName = '';
+    let fileSize = 0;
+    let fileMime = '';
+
+    if (uploadedFile) {
+      if (USE_BLOB && uploadedFile.buffer) {
+        const { put } = await import('@vercel/blob');
+        const safeName = sanitizeFileName(uploadedFile.originalname);
+        const blob = await put(`nav/${crypto.randomUUID()}-${safeName}`, uploadedFile.buffer, {
+          access: 'public',
+          contentType: uploadedFile.mimetype || 'application/octet-stream',
+          token: BLOB_TOKEN,
+        });
+        storedBlobUrl = blob.url;
+        fileDiskName = blob.url;
+        fileOriginalName = safeName;
+        fileSize = uploadedFile.size;
+        fileMime = uploadedFile.mimetype || '';
+      } else {
+        fileDiskName = uploadedFile.filename;
+        fileOriginalName = sanitizeFileName(uploadedFile.originalname);
+        fileSize = uploadedFile.size;
+        fileMime = uploadedFile.mimetype || '';
+      }
+    } else if (directBlobUrl && USE_BLOB && isBlobUrl(directBlobUrl)) {
+      const parsedBlob = new URL(directBlobUrl);
+      if (!parsedBlob.hostname.endsWith('.blob.vercel-storage.com')) {
+        return res.status(400).json({ error: 'Invalid blob storage URL.' });
+      }
+      fileDiskName = parsedBlob.toString();
+      fileOriginalName = sanitizeFileName(directFileName || 'download');
+      fileSize = Math.max(0, directFileSize);
+      fileMime = directFileMime || 'application/octet-stream';
+    }
+
     const hasTextContent = content.trim().length > 0;
-    const hasFile = Boolean(uploadedFile);
+    const hasFile = Boolean(fileDiskName);
 
     if (!primaryLink && !hasTextContent && !hasFile) {
-      cleanupUploadedOnError();
+      await cleanupUploadedOnError();
       return res.status(400).json({
         error: 'Please provide at least a Link, Text/Message, or File to send.',
       });
     }
 
+    if (IS_VERCEL && !USE_BLOB && !hasFile && !DATABASE_URL) {
+      return res.status(503).json({
+        error: 'Database is not configured on Vercel. Add DATABASE_URL in Vercel Environment Variables.',
+      });
+    }
+
     const wordCount = countWords(content);
-    const createdRow = createItem({
+    const createdRow = await createItem({
       id: crypto.randomUUID(),
       title,
       sender,
@@ -591,35 +759,34 @@ app.post('/api/items', maybeMultipartUpload, (req, res) => {
       primaryLink,
       content,
       wordCount,
-      fileDiskName: uploadedFile ? uploadedFile.filename : '',
-      fileOriginalName: uploadedFile ? sanitizeFileName(uploadedFile.originalname) : '',
-      fileSize: uploadedFile ? uploadedFile.size : 0,
-      fileMime: uploadedFile ? uploadedFile.mimetype : '',
+      fileDiskName,
+      fileOriginalName,
+      fileSize,
+      fileMime,
       deletePasswordHash:
         category === 'protected' || category === 'private' ? hashPassword(itemPassword) : '',
       createdAt: new Date().toISOString(),
     });
 
-    broadcastItemCreated(createdRow);
+    await broadcastItemCreated(createdRow);
 
-    const isAdmin = isAdminRequest(req, getSessionSecret());
+    const isAdmin = isAdminRequest(req, await getSessionSecret());
+    const counts = await getCategoryCounts();
     return res.status(201).json({
       ok: true,
       item: serializeItem(createdRow, { isAdmin, unlockedPrivate: false }),
-      counts: getCategoryCounts(),
+      counts,
     });
   } catch (err) {
-    cleanupUploadedOnError();
+    await cleanupUploadedOnError();
     return res.status(400).json({ error: err.message || 'Could not save item.' });
   }
 });
 
 // Delete item
-// - public: anyone
-// - protected / private: item password OR Admin
-app.delete('/api/items/:id', (req, res) => {
-  const isAdmin = isAdminRequest(req, getSessionSecret());
-  const row = getRawItemById(req.params.id);
+app.delete('/api/items/:id', async (req, res) => {
+  const isAdmin = isAdminRequest(req, await getSessionSecret());
+  const row = await getRawItemById(req.params.id);
 
   if (!row) {
     return res.status(404).json({ error: 'Item not found.' });
@@ -640,15 +807,16 @@ app.delete('/api/items/:id', (req, res) => {
   }
 
   if (row.file_disk_name) {
-    removeFileQuietly(row.file_disk_name);
+    await removeStoredFileQuietly(row.file_disk_name);
   }
-  deleteItemById(row.id);
-  broadcastItemDeleted(row.id);
+  await deleteItemById(row.id);
+  await broadcastItemDeleted(row.id);
 
+  const counts = await getCategoryCounts();
   return res.json({
     ok: true,
     id: row.id,
-    counts: getCategoryCounts(),
+    counts,
   });
 });
 
@@ -656,7 +824,9 @@ app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({
-        error: `File exceeds maximum allowed size of ${MAX_FILE_SIZE_MB} MB.`,
+        error: USE_BLOB
+          ? 'File is larger than 4 MB direct API limit.'
+          : `File exceeds maximum allowed size of ${MAX_FILE_SIZE_MB} MB.`,
       });
     }
     if (err.code === 'LIMIT_FIELD_VALUE') {
@@ -684,12 +854,17 @@ function getLocalLanUrls(port) {
   return urls;
 }
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Nav server running on http://localhost:${PORT}`);
-  const lanUrls = getLocalLanUrls(PORT);
-  if (lanUrls.length > 0) {
-    console.log(`Share on local Wi-Fi / devices: ${lanUrls.join(', ')}`);
-  }
-});
+let server = null;
+if (!IS_VERCEL) {
+  await ensureInitialized();
+  server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Nav server running on http://localhost:${PORT}`);
+    const lanUrls = getLocalLanUrls(PORT);
+    if (lanUrls.length > 0) {
+      console.log(`Share on local Wi-Fi / devices: ${lanUrls.join(', ')}`);
+    }
+  });
+}
 
 export { app, server };
+export default app;

@@ -13,6 +13,8 @@ const state = {
   pendingDeleteItem: null,
   pendingUnlockItem: null,
   eventSource: null,
+  liveEventsEnabled: true,
+  pollTimer: null,
 };
 
 const SAFE_IMAGE_MIMES = new Set([
@@ -545,6 +547,7 @@ async function fetchItems() {
 
     state.counts = data.counts || state.counts;
     state.isAdmin = Boolean(data.isAdmin);
+    state.liveEventsEnabled = data.liveEventsEnabled !== false;
     if (data.maxFileSizeMb) {
       state.maxFileSizeMb = data.maxFileSizeMb;
       els.maxSizeLabel.textContent = String(data.maxFileSizeMb);
@@ -1260,11 +1263,28 @@ els.adminLogoutBtn.addEventListener('click', async () => {
   await fetchItems();
 });
 
-// Live SSE updates
+// Live SSE updates (with graceful auto-sync polling fallback on serverless/Vercel)
 function connectLiveEvents() {
   if (state.eventSource) {
     state.eventSource.close();
+    state.eventSource = null;
   }
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+
+  if (!state.liveEventsEnabled) {
+    els.liveBadge.classList.add('connected');
+    els.liveLabel.textContent = 'Synced';
+    state.pollTimer = setInterval(() => {
+      if (!document.hidden) {
+        fetchItems();
+      }
+    }, 10000);
+    return;
+  }
+
   const es = new EventSource('/api/events');
   state.eventSource = es;
 
@@ -1334,5 +1354,5 @@ fetchItems().then(() => {
   if (isAdminRoute && !state.isAdmin) {
     openAdminModal();
   }
+  connectLiveEvents();
 });
-connectLiveEvents();
