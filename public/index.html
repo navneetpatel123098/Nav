@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nav — Instant Link, Text &amp; File Board</title>
+  <meta name="description" content="Nav is a no-login quick share board for sending links, unlimited-word messages, and files across devices with Public, Protected, and Private controls." />
+  <meta name="theme-color" content="#EA580C" />
+  <meta property="og:title" content="Nav — Instant Link, Text &amp; File Board" />
+  <meta property="og:description" content="Share links, unlimited-word messages, and files instantly without logging in." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="/logo.svg" />
+  <!-- GOOGLE_SITE_VERIFICATION -->
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/logo.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand" id="brandLink">
+        <img src="/logo.svg" alt="Nav logo" class="brand-logo-img" width="32" height="32" />
+        <span class="brand-name">Nav</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-tag">Quick Share Board</span>
+      </a>
+
+      <div class="topbar-actions">
+        <span class="live-status" id="liveBadge" title="Live sync status">
+          <span class="live-dot"></span>
+          <span id="liveLabel">Connecting</span>
+        </span>
+
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Switch color theme" title="Switch theme">
+          <svg id="themeIconSun" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg id="themeIconMoon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container workspace">
+    <!-- Mobile anchor switch -->
+    <div class="mobile-jump">
+      <a href="#composerPanel" class="btn btn-primary btn-sm">+ New Drop</a>
+      <a href="#feedPanel" class="btn btn-secondary btn-sm">Drops (<span id="mobileTotalCount">0</span>)</a>
+    </div>
+
+    <!-- Composer Column -->
+    <aside class="composer-col" id="composerPanel">
+      <section class="panel composer-panel">
+        <div class="panel-head">
+          <h1>Share something</h1>
+          <p>Drop a link, unlimited-word text, or file. No login needed.</p>
+        </div>
+
+        <form id="dropForm" novalidate>
+          <div class="row-2">
+            <div class="field">
+              <label for="titleInput">Title <span class="req">*</span></label>
+              <input
+                type="text"
+                id="titleInput"
+                name="title"
+                maxlength="200"
+                required
+                placeholder="Who sent it &amp; topic..."
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="field">
+              <label for="senderInput">Sender <span class="opt">Optional</span></label>
+              <input
+                type="text"
+                id="senderInput"
+                name="sender"
+                maxlength="100"
+                placeholder="Your name"
+                autocomplete="name"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Visibility <span class="req">*</span></label>
+            <div class="visibility-group" role="radiogroup" aria-label="Visibility category">
+              <label class="vis-item vis-public">
+                <input type="radio" name="category" value="public" checked />
+                <span class="vis-box">
+                  <span class="vis-head">
+                    <span class="vis-dot"></span>
+                    <strong>Public</strong>
+                  </span>
+                  <span class="vis-desc">Open view &amp; delete</span>
+                </span>
+              </label>
+
+              <label class="vis-item vis-protected">
+                <input type="radio" name="category" value="protected" />
+                <span class="vis-box">
+                  <span class="vis-head">
+                    <span class="vis-dot"></span>
+                    <strong>Protected</strong>
+                  </span>
+                  <span class="vis-desc">Open view, password to delete</span>
+                </span>
+              </label>
+
+              <label class="vis-item vis-private">
+                <input type="radio" name="category" value="private" />
+                <span class="vis-box">
+                  <span class="vis-head">
+                    <span class="vis-dot"></span>
+                    <strong>Private</strong>
+                  </span>
+                  <span class="vis-desc">Password to open &amp; delete</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Collapsible Password Field for Protected & Private -->
+          <div class="pwd-drawer" id="passwordFieldWrap" aria-hidden="true">
+            <div class="pwd-drawer-inner">
+              <div class="field">
+                <label for="itemPasswordInput">
+                  <span id="itemPasswordLabel">Password</span> <span class="req">*</span>
+                  <span class="opt" id="itemPasswordHint">Required to delete</span>
+                </label>
+                <div class="input-action-wrap">
+                  <input
+                    type="password"
+                    id="itemPasswordInput"
+                    name="password"
+                    placeholder="Set password..."
+                    autocomplete="new-password"
+                  />
+                  <button type="button" class="pwd-toggle" data-toggle-pwd="itemPasswordInput">Show</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="linkInput">Link (URL) <span class="opt">Optional</span></label>
+            <input
+              type="url"
+              id="linkInput"
+              name="primaryLink"
+              placeholder="https://..."
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <div class="field-top">
+              <label for="contentInput">Text / Message <span class="opt">Unlimited words</span></label>
+              <span class="counter-tag" id="wordCounter">0 words</span>
+            </div>
+            <textarea
+              id="contentInput"
+              name="content"
+              rows="4"
+              placeholder="Paste notes, links, SMS, code — any length..."
+            ></textarea>
+          </div>
+
+          <div class="field">
+            <label for="fileInput">File <span class="opt">Max <span id="maxSizeLabel">500</span> MB</span></label>
+            <div class="file-drop" id="dropzone" tabindex="0" role="button" aria-label="Attach or drop a file">
+              <input type="file" id="fileInput" name="file" class="sr-file" />
+              <div class="file-drop-idle" id="dropzoneEmpty">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <span>Choose a file or drop it here</span>
+              </div>
+              <div class="file-drop-active hidden" id="dropzoneSelected">
+                <div class="file-picked-meta">
+                  <strong id="selectedFileName">document.pdf</strong>
+                  <span id="selectedFileSize">0 KB</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs" id="clearFileBtn">Remove</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="progress-wrap hidden" id="uploadProgress">
+            <div class="progress-top">
+              <span id="uploadStatusText">Uploading...</span>
+              <span id="uploadPercent">0%</span>
+            </div>
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill" id="uploadProgressBar"></div>
+            </div>
+          </div>
+
+          <div class="alert-error hidden" id="formError" role="alert"></div>
+
+          <button type="submit" class="btn btn-primary btn-full" id="submitBtn">
+            Send Drop
+          </button>
+        </form>
+      </section>
+    </aside>
+
+    <!-- Feed Column -->
+    <section class="feed-col" id="feedPanel">
+      <div class="feed-controls panel">
+        <div class="search-field">
+          <svg class="search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input
+            type="search"
+            id="searchInput"
+            placeholder="Filter by title, sender, link, or filename..."
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="filter-bar" role="tablist" aria-label="Filter drops by category">
+          <button type="button" class="filter-chip active" data-category="all" role="tab" aria-selected="true">
+            All <span class="chip-num" id="countAll">0</span>
+          </button>
+          <button type="button" class="filter-chip" data-category="public" role="tab" aria-selected="false">
+            <span class="chip-dot public"></span> Public <span class="chip-num" id="countPublic">0</span>
+          </button>
+          <button type="button" class="filter-chip" data-category="protected" role="tab" aria-selected="false">
+            <span class="chip-dot protected"></span> Protected <span class="chip-num" id="countProtected">0</span>
+          </button>
+          <button type="button" class="filter-chip" data-category="private" role="tab" aria-selected="false">
+            <span class="chip-dot private"></span> Private <span class="chip-num" id="countPrivate">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="adminPromptBanner" class="admin-strip hidden">
+        <div class="admin-strip-info">
+          <strong>Admin Portal</strong>
+          <span>Sign in as Admin to delete any drop across Public, Protected, and Private categories.</span>
+        </div>
+        <div class="inline-actions">
+          <a href="/" class="btn btn-ghost btn-xs">Public View</a>
+          <button type="button" class="btn btn-primary btn-xs" id="openAdminLoginBtn">Admin Sign In</button>
+        </div>
+      </div>
+
+      <div id="adminBanner" class="admin-strip hidden">
+        <div class="admin-strip-info">
+          <strong>Admin Active</strong>
+          <span>You can delete any drop (Public, Protected, Private). Private content stays hidden unless unlocked with its password.</span>
+        </div>
+        <div class="inline-actions">
+          <a href="/" class="btn btn-ghost btn-xs">Public View</a>
+          <button type="button" class="btn btn-secondary btn-xs" id="openAdminFromBanner">Settings</button>
+        </div>
+      </div>
+
+      <div id="dropsList" class="drops-stack" aria-live="polite"></div>
+
+      <div id="emptyState" class="empty-box panel hidden">
+        <p class="empty-title" id="emptyTitle">Nothing shared yet</p>
+        <p class="empty-sub" id="emptyDesc">Use the form to drop a link, text note, or file. Anyone on the page can grab it right away.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Reader Modal -->
+  <div class="modal-overlay hidden" id="readerModal" role="dialog" aria-modal="true" aria-labelledby="readerModalTitle">
+    <div class="modal-panel modal-lg">
+      <div class="modal-head">
+        <div>
+          <span class="cat-badge" id="readerBadge">Public</span>
+          <h2 id="readerModalTitle">Drop</h2>
+          <p class="modal-sub" id="readerModalMeta"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="readerModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-content" id="readerModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Unlock Private Modal -->
+  <div class="modal-overlay hidden" id="unlockModal" role="dialog" aria-modal="true" aria-labelledby="unlockModalTitle">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <div>
+          <span class="cat-badge badge-private">Private</span>
+          <h2 id="unlockModalTitle">Unlock Private Drop</h2>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="unlockModal" aria-label="Close">✕</button>
+      </div>
+      <form id="unlockModalForm" class="modal-content">
+        <p class="modal-desc" id="unlockModalDesc">Enter the password to view, copy, or download this Private drop.</p>
+        <div class="field">
+          <label for="unlockPwdInput">Password</label>
+          <div class="input-action-wrap">
+            <input type="password" id="unlockPwdInput" required placeholder="Enter drop password..." autocomplete="current-password" />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="unlockPwdInput">Show</button>
+          </div>
+        </div>
+        <div class="alert-error hidden" id="unlockModalError" role="alert"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" data-close-modal="unlockModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="unlockSubmitBtn">Unlock Drop</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Modal -->
+  <div class="modal-overlay hidden" id="deleteModal" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2 id="deleteModalTitle">Delete Drop</h2>
+        <button type="button" class="icon-btn" data-close-modal="deleteModal" aria-label="Close">✕</button>
+      </div>
+      <form id="deleteModalForm" class="modal-content">
+        <p id="deleteModalDesc" class="modal-desc"></p>
+        <div class="field hidden" id="deleteModalPwdWrap">
+          <label for="deleteModalPwdInput">Enter Password</label>
+          <div class="input-action-wrap">
+            <input type="password" id="deleteModalPwdInput" placeholder="Password" autocomplete="current-password" />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="deleteModalPwdInput">Show</button>
+          </div>
+        </div>
+        <div class="alert-error hidden" id="deleteModalError" role="alert"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" data-close-modal="deleteModal">Cancel</button>
+          <button type="submit" class="btn btn-danger" id="confirmDeleteBtn">Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Modal -->
+  <div class="modal-overlay hidden" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2 id="adminModalTitle">Admin Access</h2>
+        <button type="button" class="icon-btn" data-close-modal="adminModal" aria-label="Close">✕</button>
+      </div>
+
+      <form id="adminLoginForm" class="modal-content">
+        <p class="modal-desc">
+          Admin can delete any Public, Protected, or Private drop. Admin cannot read Private content without the item's password.
+        </p>
+        <div class="field">
+          <label for="adminLoginPwd">Admin Password</label>
+          <div class="input-action-wrap">
+            <input type="password" id="adminLoginPwd" required placeholder="Enter admin password" autocomplete="current-password" />
+            <button type="button" class="pwd-toggle" data-toggle-pwd="adminLoginPwd">Show</button>
+          </div>
+        </div>
+        <div class="alert-error hidden" id="adminLoginError" role="alert"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" data-close-modal="adminModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="adminLoginSubmit">Sign In</button>
+        </div>
+      </form>
+
+      <div id="adminSettingsView" class="modal-content hidden">
+        <div class="warn-note hidden" id="defaultPwdWarning">
+          Still using the initial default admin password. Update it below.
+        </div>
+
+        <form id="adminChangePwdForm">
+          <h3 class="subhead">Change Admin Password</h3>
+          <div class="field">
+            <label for="currentAdminPwd">Current Password</label>
+            <input type="password" id="currentAdminPwd" required autocomplete="current-password" />
+          </div>
+          <div class="field">
+            <label for="newAdminPwd">New Password</label>
+            <input type="password" id="newAdminPwd" required minlength="4" autocomplete="new-password" />
+          </div>
+          <div class="alert-error hidden" id="adminPwdChangeError" role="alert"></div>
+          <div class="alert-ok hidden" id="adminPwdChangeSuccess">Password updated.</div>
+          <div class="modal-foot spread">
+            <button type="button" class="btn btn-danger-ghost" id="adminLogoutBtn">Log Out</button>
+            <button type="submit" class="btn btn-primary">Save Password</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastContainer" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
